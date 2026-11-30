@@ -64,6 +64,48 @@ const GEO_BOUNDS = {
   maxLat: 14.768,
 };
 
+const DARK_RASTER_TILES = [
+  "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+  "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+  "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+];
+
+const LIGHT_RASTER_TILES = [
+  "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png",
+  "https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png",
+  "https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png",
+];
+
+function createRasterMapStyle(dark: boolean) {
+  return {
+    version: 8 as const,
+    sources: {
+      "carto-raster": {
+        type: "raster" as const,
+        tiles: dark ? DARK_RASTER_TILES : LIGHT_RASTER_TILES,
+        tileSize: 256,
+        attribution: "© OpenStreetMap contributors · © CARTO",
+      },
+    },
+    layers: [
+      {
+        id: "map-background",
+        type: "background" as const,
+        paint: {
+          "background-color": dark ? "#0B1120" : "#E2E8F0",
+        },
+      },
+      {
+        id: "carto-raster-tiles",
+        type: "raster" as const,
+        source: "carto-raster",
+        minzoom: 0,
+        maxzoom: 19,
+      },
+    ],
+  };
+}
+
 function projectGeoToCanvas(lng: number, lat: number, w: number, h: number) {
   const x =
     ((lng - GEO_BOUNDS.minLng) / (GEO_BOUNDS.maxLng - GEO_BOUNDS.minLng)) * w;
@@ -201,36 +243,13 @@ export default function CityExplorerPage() {
         const maplibregl = (await import("maplibre-gl")).default;
         if (cancelled || !mapContainerRef.current) return;
 
-        const tileUrl = darkMap
-          ? "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"
-          : "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png";
-
         const map = new maplibregl.Map({
           container: mapContainerRef.current,
           center: DAKAR_CENTER,
           zoom: 12.2,
           pitch: cameraMode === "aerial" ? 42 : 62,
           bearing: -15,
-          style: {
-            version: 8,
-            sources: {
-              "osm-raster": {
-                type: "raster",
-                tiles: [tileUrl],
-                tileSize: 256,
-                attribution: "© OpenStreetMap · CARTO",
-              },
-            },
-            layers: [
-              {
-                id: "osm-tiles",
-                type: "raster",
-                source: "osm-raster",
-                minzoom: 0,
-                maxzoom: 19,
-              },
-            ],
-          },
+          style: createRasterMapStyle(darkMap),
         });
 
         mapObj = map as unknown as typeof mapObj;
