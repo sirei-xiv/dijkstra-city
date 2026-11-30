@@ -64,6 +64,8 @@ const GEO_BOUNDS = {
   maxLat: 14.768,
 };
 
+const CARTO_API_KEY = process.env.NEXT_PUBLIC_CARTO_API_KEY?.trim() || "";
+
 const DARK_RASTER_TILES = [
   "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
   "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
@@ -76,7 +78,12 @@ const LIGHT_RASTER_TILES = [
   "https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png",
 ];
 
-function createRasterMapStyle(dark: boolean) {
+function getMapLibreStyle(dark: boolean) {
+  if (CARTO_API_KEY) {
+    const styleName = dark ? "dark-matter-gl-style" : "voyager-gl-style";
+    return `https://basemaps.cartocdn.com/gl/${styleName}/style.json?key=${encodeURIComponent(CARTO_API_KEY)}`;
+  }
+
   return {
     version: 8 as const,
     sources: {
@@ -173,13 +180,19 @@ export default function CityExplorerPage() {
   useEffect(() => {
     if (!taxiPlaying || pathNodes.length < 2) return;
     let rafId = 0;
-    let lastTs = performance.now();
+    let lastTs: number | null = null;
 
     const tick = (now: number) => {
-      const dt = (now - lastTs) / 1000;
+      if (lastTs === null) {
+        lastTs = now;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.max(0, Math.min(0.1, (now - lastTs) / 1000));
       lastTs = now;
       setTaxiProgress((prev) => {
-        const next = prev + dt * 0.14;
+        const safePrev = Number.isFinite(prev) ? Math.min(1, Math.max(0, prev)) : 0;
+        const next = safePrev + dt * 0.14;
         if (next >= 1) {
           setTaxiPlaying(false);
           return 1;
@@ -197,12 +210,15 @@ export default function CityExplorerPage() {
   const taxiPose: TaxiPose | null = useMemo(() => {
     if (pathNodes.length < 2) return null;
     const totalSegments = pathNodes.length - 1;
-    const scaled = Math.min(taxiProgress * totalSegments, totalSegments - 0.0001);
-    const segIdx = Math.floor(scaled);
-    const localT = scaled - segIdx;
+    const safeProgress = Number.isFinite(taxiProgress)
+      ? Math.min(1, Math.max(0, taxiProgress))
+      : 0;
+    const scaled = Math.min(safeProgress * totalSegments, totalSegments - 0.0001);
+    const segIdx = Math.min(Math.max(0, Math.floor(scaled)), totalSegments - 1);
+    const localT = Math.min(1, Math.max(0, scaled - segIdx));
     const a = pathNodes[segIdx];
     const b = pathNodes[Math.min(segIdx + 1, pathNodes.length - 1)];
-    if (!a.geo || !b.geo) return null;
+    if (!a?.geo || !b?.geo) return null;
 
     const lat = a.geo.lat + (b.geo.lat - a.geo.lat) * localT;
     const lng = a.geo.lng + (b.geo.lng - a.geo.lng) * localT;
@@ -219,7 +235,7 @@ export default function CityExplorerPage() {
       segmentIndex: segIdx,
       fromNode: a.label,
       toNode: b.label,
-      progress: taxiProgress,
+      progress: safeProgress,
     };
   }, [pathNodes, taxiProgress]);
 
@@ -249,7 +265,20 @@ export default function CityExplorerPage() {
           zoom: 12.2,
           pitch: cameraMode === "aerial" ? 42 : 62,
           bearing: -15,
-          style: createRasterMapStyle(darkMap),
+          style: getMapLibreStyle(darkMap),
+          transformRequest: (url) => {
+            if (
+              CARTO_API_KEY &&
+              url.includes("cartocdn.com") &&
+              !url.includes("key=")
+            ) {
+              const sep = url.includes("?") ? "&" : "?";
+              return {
+                url: `${url}${sep}key=${encodeURIComponent(CARTO_API_KEY)}`,
+              };
+            }
+            return { url };
+          },
         });
 
         mapObj = map as unknown as typeof mapObj;
@@ -268,6 +297,39 @@ export default function CityExplorerPage() {
 
         map.on("load", () => {
           if (cancelled) return;
+
+          // Add subtle 3D extruded buildings when CARTO Vector GL source is available
+          if (CARTO_API_KEY) {
+            try {
+              const styleObj = map.getStyle();
+              const hasCartoSource = Boolean(styleObj?.sources?.["carto"]);
+              if (hasCartoSource && !map.getLayer("dakar-3d-buildings")) {
+                map.addLayer({
+                  id: "dakar-3d-buildings",
+                  type: "fill-extrusion",
+                  source: "carto",
+                  "source-layer": "building",
+                  minzoom: 12.5,
+                  paint: {
+                    "fill-extrusion-color": darkMap ? "#1E304B" : "#CBD5E1",
+                    "fill-extrusion-height": [
+                      "coalesce",
+                      ["get", "render_height"],
+                      14,
+                    ],
+                    "fill-extrusion-base": [
+                      "coalesce",
+                      ["get", "render_min_height"],
+                      0,
+                    ],
+                    "fill-extrusion-opacity": 0.65,
+                  },
+                });
+              }
+            } catch {
+              // Ignore if style does not expose a building layer
+            }
+          }
 
           const edgeFeatures = geoGraph.edges
             .map((e) => {
